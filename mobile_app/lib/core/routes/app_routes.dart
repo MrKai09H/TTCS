@@ -84,7 +84,7 @@ class AppRoutes {
       
       // Gallery
       case gallery:
-        final plantId = settings.arguments as String;
+        final plantId = settings.arguments as String?;
         return MaterialPageRoute(
           builder: (_) => GalleryScreen(plantId: plantId),
         );

@@ -12,9 +12,9 @@ import '../widgets/full_screen_image_viewer.dart';
 import '../../home/widgets/empty_state_widget.dart';
 
 class GalleryScreen extends StatefulWidget {
-  final String plantId;
+  final String? plantId;
 
-  const GalleryScreen({super.key, required this.plantId});
+  const GalleryScreen({super.key, this.plantId});
 
   @override
   State<GalleryScreen> createState() => _GalleryScreenState();
@@ -44,33 +44,53 @@ class _GalleryScreenState extends State<GalleryScreen> {
     try {
       final diaryProvider = context.read<DiaryProvider>();
       final plantProvider = context.read<PlantProvider>();
-      
-      // 1. Load danh sách nhật ký từ Firestore
-      await diaryProvider.loadEntries(widget.plantId);
-      final diaryEntries = diaryProvider.entries;
-
-      // 2. Lấy thông tin cây để lấy ảnh đại diện (nếu cần)
-      // Lưu ý: Dùng try-catch hoặc firstWhereOrNull để tránh crash nếu cây bị xóa
-      String? plantImage;
-      try {
-        final plant = plantProvider.plants.firstWhere((p) => p.id == widget.plantId);
-        plantImage = plant.imageUrl;
-      } catch (_) {
-        // Không tìm thấy cây, bỏ qua
-      }
-
-      // 3. Gom tất cả ảnh vào 1 list
       final photos = <String>[];
-      
-      // Thêm ảnh đại diện cây (nếu có)
-      if (plantImage != null && plantImage.isNotEmpty) {
-        photos.add(plantImage);
-      }
 
-      // Thêm ảnh từ các bài nhật ký
-      for (final entry in diaryEntries) {
-        if (entry.imageUrls.isNotEmpty) {
-          photos.addAll(entry.imageUrls);
+      // Nếu không có plantId, load ảnh từ TẤT CẢ các cây
+      if (widget.plantId == null) {
+        // Load ảnh từ tất cả các cây
+        for (final plant in plantProvider.plants) {
+          // Thêm ảnh đại diện của cây
+          if (plant.imageUrl != null && plant.imageUrl!.isNotEmpty) {
+            photos.add(plant.imageUrl!);
+          }
+
+          // Load nhật ký của cây này
+          await diaryProvider.loadEntries(plant.id);
+          final diaryEntries = diaryProvider.entries;
+
+          // Thêm ảnh từ các bài nhật ký
+          for (final entry in diaryEntries) {
+            if (entry.imageUrls.isNotEmpty) {
+              photos.addAll(entry.imageUrls);
+            }
+          }
+        }
+      } else {
+        // Load ảnh của cây cụ thể (logic cũ)
+        // 1. Load danh sách nhật ký từ Firestore
+        await diaryProvider.loadEntries(widget.plantId!);
+        final diaryEntries = diaryProvider.entries;
+
+        // 2. Lấy thông tin cây để lấy ảnh đại diện (nếu cần)
+        String? plantImage;
+        try {
+          final plant = plantProvider.plants.firstWhere((p) => p.id == widget.plantId);
+          plantImage = plant.imageUrl;
+        } catch (_) {
+          // Không tìm thấy cây, bỏ qua
+        }
+        
+        // Thêm ảnh đại diện cây (nếu có)
+        if (plantImage != null && plantImage.isNotEmpty) {
+          photos.add(plantImage);
+        }
+
+        // Thêm ảnh từ các bài nhật ký
+        for (final entry in diaryEntries) {
+          if (entry.imageUrls.isNotEmpty) {
+            photos.addAll(entry.imageUrls);
+          }
         }
       }
 
@@ -92,6 +112,17 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   // Hàm thêm ảnh mới
   Future<void> _addPhoto() async {
+    // Nếu đang xem tất cả ảnh, không cho phép thêm
+    if (widget.plantId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Vui lòng vào chi tiết cây để thêm ảnh'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
     final source = await _showImageSourceDialog();
     if (source == null) return;
 
@@ -120,7 +151,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
       // 2. QUAN TRỌNG: Gọi Provider để lưu URL vào Firestore
       if (mounted) {
-        await context.read<DiaryProvider>().addPhotoLog(widget.plantId, imageUrl);
+        await context.read<DiaryProvider>().addPhotoLog(widget.plantId!, imageUrl);
       }
 
       // 3. Reload UI
@@ -145,6 +176,17 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   // Hàm xóa ảnh
   Future<void> _confirmDeletePhoto(int index) async {
+    // Nếu đang xem tất cả ảnh, không cho phép xóa
+    if (widget.plantId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Vui lòng vào chi tiết cây để xóa ảnh'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
     final imageUrl = _allPhotos[index];
     
     // Hỏi xác nhận trước khi xóa
@@ -166,7 +208,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       setState(() => _isLoading = true);
       
       // Gọi hàm xóa thông minh trong Provider
-      await context.read<DiaryProvider>().deleteImageFromGallery(widget.plantId, imageUrl);
+      await context.read<DiaryProvider>().deleteImageFromGallery(widget.plantId!, imageUrl);
       
       await _loadPhotos(); // Reload lại list
 
@@ -233,12 +275,14 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Lấy tên cây an toàn
-    String plantName = "Cây của tôi";
-    try {
-      final plant = context.read<PlantProvider>().plants.firstWhere((p) => p.id == widget.plantId);
-      plantName = plant.name;
-    } catch (_) {}
+    // Lấy tên cây an toàn hoặc hiển thị "Tất cả ảnh"
+    String plantName = widget.plantId == null ? "Tất cả ảnh" : "Cây của tôi";
+    if (widget.plantId != null) {
+      try {
+        final plant = context.read<PlantProvider>().plants.firstWhere((p) => p.id == widget.plantId);
+        plantName = plant.name;
+      } catch (_) {}
+    }
 
     return Scaffold(
       backgroundColor: Colors.grey[50],
@@ -253,7 +297,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
         actions: [
            if (_isLoading)
              const Center(child: Padding(padding: EdgeInsets.only(right: 16), child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))))
-           else
+           else if (widget.plantId != null)
             IconButton(
               icon: const Icon(Icons.add_a_photo),
               onPressed: _addPhoto,

@@ -40,6 +40,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       backgroundColor: Colors.grey[50],
       appBar: AppBar(
+        automaticallyImplyLeading: false,
         elevation: 0,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -75,14 +76,10 @@ class _HomeScreenState extends State<HomeScreen> {
             }
 
             if (plantProvider.plants.isEmpty) {
-              return EmptyStateWidget(
+              return const EmptyStateWidget(
                 icon: Icons.eco,
                 title: 'Chưa có cây nào',
                 message: 'Hãy thêm cây đầu tiên của bạn\nvào vườn nhỏ xinh này nhé!',
-                buttonText: 'Thêm cây mới',
-                onButtonPressed: () {
-                  Navigator.pushNamed(context, AppRoutes.addPlant);
-                },
               );
             }
 
@@ -211,9 +208,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 value: '$avgAge ngày',
                 icon: Icons.calendar_today,
                 color: Colors.blue,
-                onTap: () {
-                  Navigator.pushNamed(context, AppRoutes.statistics);
-                },
               ),
             ],
           ),
@@ -269,18 +263,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   icon: Icons.photo_library,
                   color: Colors.purple,
                   onTap: () {
-                    if (context.read<PlantProvider>().plants.isNotEmpty) {
-                      final firstPlant = context.read<PlantProvider>().plants.first;
-                      Navigator.pushNamed(
-                        context,
-                        AppRoutes.gallery,
-                        arguments: firstPlant.id,
-                      );
-                    } else {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Hãy thêm cây trước!')),
-                      );
-                    }
+                    // Hiển thị tất cả ảnh của tất cả các cây (không truyền plantId)
+                    Navigator.pushNamed(
+                      context,
+                      AppRoutes.gallery,
+                    );
                   },
                 ),
               ),
