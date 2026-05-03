@@ -11,6 +11,7 @@ import '../../features/settings/screens/settings_screen.dart';
 import '../../features/iot/screens/plant_detail_iot_screen.dart';
 import '../../features/iot/screens/iot_home_screen.dart';
 import '../../features/statistics/screens/statistics_screen.dart';
+import '../../features/iot/screens/ai_chat_screen.dart';
 import '../../dev_screen_selector.dart';
 
 class AppRoutes {
@@ -38,6 +39,7 @@ class AppRoutes {
   // IoT Routes
   static const String plantDetailIot = '/plant-detail-iot';
   static const String iotHome = '/iot-home';
+  static const String aiChat = '/ai-chat';
   
   // Statistics Routes
   static const String statistics = '/statistics';
@@ -97,6 +99,8 @@ class AppRoutes {
         );
       case iotHome:
         return MaterialPageRoute(builder: (_) => const IotHomeScreen());
+      case aiChat:
+        return MaterialPageRoute(builder: (_) => const AiChatScreen());
       
       // Statistics
       case statistics:

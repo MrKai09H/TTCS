@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'sensor_chart_screen.dart';
-// *** THÊM DÒNG NÀY ***
-import 'threshold_settings_screen'; // Import màn hình cài đặt mới
+import 'threshold_settings_screen.dart';
+import 'ai_chat_screen.dart';
+import '../../../services/api/api_service.dart';
 
 class IotHomeScreen extends StatefulWidget {
   const IotHomeScreen({Key? key}) : super(key: key);
@@ -14,20 +14,28 @@ class IotHomeScreen extends StatefulWidget {
 }
 
 class _IotHomeScreenState extends State<IotHomeScreen> {
-  // --- Các biến và hàm logic (Giữ nguyên) ---
+  // --- Services ---
+  final ApiService apiService = ApiService();
+
+  // --- Constants ---
+  static const String DEVICE_ID = "greenhouse-01";
+  static const String ZONE_ID = "zone-a";
+
+  // --- Firebase References ---
+  /// Node chứa dữ liệu cảm biến thực tế từ ESP32.
   final DatabaseReference sensorRef = FirebaseDatabase.instance.ref(
     "sensorData",
   );
+
+  /// Node gửi lệnh điều khiển xuống ESP32.
   final DatabaseReference controlRef = FirebaseDatabase.instance.ref(
     "controls",
   );
 
+  // --- Local State ---
   Timer? _autoModeTimer;
   bool _currentAutoMode = true;
-
-  void _setControl(String device, bool value) {
-    controlRef.child(device).set(value);
-  }
+  bool _isAnalyzing = false;
 
   @override
   void dispose() {
@@ -35,30 +43,195 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
     super.dispose();
   }
 
+  // --- Logic Methods ---
+
+  /// Xử lý khi điều khiển thiết bị thủ công qua backend API.
   void _handleManualControl(String device, bool value) {
     _autoModeTimer?.cancel();
-    Map<String, dynamic> updates = {};
-    if (_currentAutoMode) {
-      updates["autoMode"] = false;
-    }
-    updates[device] = value;
-    controlRef.update(updates);
-    _autoModeTimer = Timer(const Duration(seconds: 30), () {
-      _setControl("autoMode", true);
+    setState(() {});
+
+    apiService
+        .sendCommand(
+      deviceId: DEVICE_ID,
+      zoneId: ZONE_ID,
+      type: device,
+      action: value ? 'on' : 'off',
+      source: 'user',
+    )
+        .then((response) {
+      if (!mounted) return;
+      if (response.success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Lệnh $device được gửi'),
+            backgroundColor: Colors.green,
+          ),
+        );
+        if (_currentAutoMode) {
+          _autoModeTimer = Timer(const Duration(seconds: 30), () {
+            apiService.sendCommand(
+              deviceId: DEVICE_ID,
+              zoneId: ZONE_ID,
+              type: 'autoMode',
+              action: 'on',
+              source: 'system',
+            );
+          });
+        }
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Lỗi: ${response.error}'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
     });
   }
 
+  /// Xử lý bật/tắt chế độ tự động.
   void _handleAutoModeChange(bool value) {
     _autoModeTimer?.cancel();
-    if (value == false) {
-      _autoModeTimer = Timer(const Duration(seconds: 30), () {
-        _setControl("autoMode", true);
-      });
-    }
-    _setControl("autoMode", value);
+    apiService
+        .sendCommand(
+      deviceId: DEVICE_ID,
+      zoneId: ZONE_ID,
+      type: 'autoMode',
+      action: value ? 'on' : 'off',
+      source: 'user',
+    )
+        .then((response) {
+      if (response.success && value == false) {
+        _autoModeTimer = Timer(const Duration(seconds: 30), () {
+          apiService.sendCommand(
+            deviceId: DEVICE_ID,
+            zoneId: ZONE_ID,
+            type: 'autoMode',
+            action: 'on',
+            source: 'system',
+          );
+        });
+      }
+    });
   }
 
-  // --- Hàm Build (Giữ nguyên cấu trúc) ---
+  /// Phân tích zone bằng AI thông qua backend
+  void _analyzeZone() {
+    setState(() => _isAnalyzing = true);
+
+    apiService
+        .analyze(
+      deviceId: DEVICE_ID,
+      zoneId: ZONE_ID,
+    )
+        .then((response) {
+      if (!mounted) return;
+      setState(() => _isAnalyzing = false);
+
+      if (response.success) {
+        _showAnalysisDialog(response);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Lỗi phân tích: ${response.error}'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    });
+  }
+
+  /// Hiển thị dialog kết quả phân tích
+  void _showAnalysisDialog(AnalyzeResponse response) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              response.riskLevel == 'high'
+                  ? Icons.warning
+                  : response.riskLevel == 'medium'
+                      ? Icons.info
+                      : Icons.check_circle,
+              color: response.riskLevel == 'high'
+                  ? Colors.red
+                  : response.riskLevel == 'medium'
+                      ? Colors.orange
+                      : Colors.green,
+            ),
+            const SizedBox(width: 8),
+            const Text('Phân tích Zone A'),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                response.summary,
+                style: const TextStyle(
+                    fontSize: 14, fontWeight: FontWeight.w500),
+              ),
+              const SizedBox(height: 12),
+              if (response.issues.isNotEmpty)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Vấn đề:',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 12)),
+                    ...response.issues
+                        .map((issue) => Text('• $issue',
+                            style: const TextStyle(fontSize: 12)))
+                        .toList(),
+                    const SizedBox(height: 12),
+                  ],
+                ),
+              if (response.recommendations.isNotEmpty)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Gợi ý:',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 12)),
+                    ...response.recommendations
+                        .map((rec) => Text(
+                              '• ${rec.type}: ${rec.action.toUpperCase()} (${rec.durationSec}s) - ${rec.reason}',
+                              style: const TextStyle(fontSize: 12),
+                            ))
+                        .toList(),
+                    const SizedBox(height: 12),
+                  ],
+                ),
+              Row(
+                children: [
+                  Text(
+                    'Mức rủi ro: ${response.riskLevel.toUpperCase()}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(width: 16),
+                  Text(
+                    'Độ tin cậy: ${(response.confidence * 100).toStringAsFixed(0)}%',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // --- UI Build Methods ---
 
   @override
   Widget build(BuildContext context) {
@@ -66,9 +239,19 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
       appBar: AppBar(
         title: const Text("Smart Greenhouse"),
         backgroundColor: Colors.green[700],
-
-        // *** THÊM PHẦN NÀY (NÚT CÀI ĐẶT) ***
         actions: [
+          IconButton(
+            icon: const Icon(Icons.chat_outlined),
+            tooltip: "Chat với AI",
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const AiChatScreen(),
+                ),
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
             tooltip: "Cài đặt ngưỡng",
@@ -82,7 +265,6 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
             },
           ),
         ],
-        // *** HẾT PHẦN THÊM ***
       ),
       backgroundColor: Colors.grey[100],
       body: ListView(
@@ -90,34 +272,60 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
         children: [
           Text(
             "Trạng thái Cảm biến",
-            style: Theme.of(
-              context,
-            ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
+            style: Theme.of(context)
+                .textTheme
+                .headlineSmall
+                ?.copyWith(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 16),
-          _buildSensorSection(), // Widget cảm biến
+          _buildSensorSection(),
+          const SizedBox(height: 16),
+
+          // Nút Phân tích ngay (AI)
+          ElevatedButton.icon(
+            onPressed: _isAnalyzing ? null : _analyzeZone,
+            icon: _isAnalyzing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor:
+                          AlwaysStoppedAnimation<Color>(Colors.white),
+                    ),
+                  )
+                : const Icon(Icons.smart_toy),
+            label:
+                Text(_isAnalyzing ? 'Đang phân tích...' : 'Phân tích ngay'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.blue[600],
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+          ),
           const SizedBox(height: 16),
           const Divider(),
           const SizedBox(height: 16),
           Text(
             "Bảng điều khiển",
-            style: Theme.of(
-              context,
-            ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
+            style: Theme.of(context)
+                .textTheme
+                .headlineSmall
+                ?.copyWith(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
-          _buildControlSection(), // Widget điều khiển (giữ nguyên)
+          _buildControlSection(),
         ],
       ),
     );
   }
 
-  // --- Các Widget Helper (Đã thiết kế lại) ---
-
-  // *** THIẾT KẾ LẠI: Dùng GridView cho các đồng hồ đo ***
   Widget _buildSensorSection() {
     return StreamBuilder(
-      stream: sensorRef.onValue,
+      stream: sensorRef.orderByKey().limitToLast(1).onValue,
       builder: (context, AsyncSnapshot<DatabaseEvent> snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator());
@@ -125,34 +333,30 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
         if (!snapshot.hasData || snapshot.data?.snapshot.value == null) {
           return const Center(child: Text("Không có dữ liệu cảm biến"));
         }
+
         Map<dynamic, dynamic> allData =
             snapshot.data!.snapshot.value as Map<dynamic, dynamic>;
-        var lastKey = allData.keys.last;
+        var lastKey = allData.keys.first;
         Map<dynamic, dynamic> data = allData[lastKey];
 
-        // Lấy dữ liệu
         double temp = (data['temperature'] ?? 0.0).toDouble();
         double humi = (data['humidity'] ?? 0.0).toDouble();
         int soil = (data['soilMoisture'] ?? 0).toInt();
         double lightLux = (data['lightLevel'] ?? 0.0).toDouble();
         int co2 = (data['co2Level'] ?? 0).toInt();
 
-        // --- Tính toán % cho đồng hồ đo (Giữ nguyên logic) ---
         double tempProgress = (temp / 50.0).clamp(0.0, 1.0);
         double humiProgress = (humi / 100.0).clamp(0.0, 1.0);
-        // Giả định: 4095 là khô (0%), 1000 là ướt (100%)
         double soilProgress = ((4095 - soil) / (4095 - 1000)).clamp(0.0, 1.0);
         double lightProgress = (lightLux / 1500.0).clamp(0.0, 1.0);
         double co2Progress = (co2 / 2000.0).clamp(0.0, 1.0);
 
-        // *** SỬA ĐỔI: Dùng 3 CỘT (crossAxisCount: 3) để nhỏ hơn ***
         return GridView.count(
-          crossAxisCount: 3, // 3 cột
+          crossAxisCount: 3,
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 10, // Giảm khoảng cách giữa các hàng
-          crossAxisSpacing: 10, // Giảm khoảng cách giữa các cột
-          // *** SỬA ĐỔI: Tăng childAspectRatio để card "vuông" hơn, nhìn nhỏ hơn ***
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
           childAspectRatio: 1.05,
           children: [
             _buildSensorGauge(
@@ -173,18 +377,15 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
               color: Colors.blue,
               progress: humiProgress,
             ),
-
-            // *** SỬA ĐỔI: Độ ẩm đất - HIỂN THỊ GIÁ TRỊ THÔ (không %) ***
             _buildSensorGauge(
               title: "Độ ẩm đất",
               sensorKey: "soilMoisture",
-              value: soil.toString(), // <-- HIỂN THỊ GIÁ TRỊ THÔ
-              unit: "", // <-- KHÔNG CÓ ĐƠN VỊ
+              value: soil.toString(),
+              unit: "",
               icon: Icons.eco_outlined,
               color: Colors.brown,
-              progress: soilProgress, // <-- Progress bar vẫn chạy đúng
+              progress: soilProgress,
             ),
-
             _buildSensorGauge(
               title: "Ánh sáng",
               sensorKey: "lightLevel",
@@ -209,7 +410,6 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
     );
   }
 
-  // *** SỬA ĐỔI: Widget đồng hồ đo (Gauge) (Chỉnh kích thước chi tiết) ***
   Widget _buildSensorGauge({
     required String title,
     required String sensorKey,
@@ -232,26 +432,23 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
       borderRadius: BorderRadius.circular(16),
       child: Card(
         elevation: 2,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         child: Padding(
-          // *** SỬA ĐỔI: Giảm padding trong card ***
           padding: const EdgeInsets.all(8.0),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // --- Phần đồng hồ tròn ---
               Expanded(
                 child: Stack(
                   alignment: Alignment.center,
                   children: [
-                    // Vòng tròn nền
                     SizedBox(
                       width: double.infinity,
                       height: double.infinity,
                       child: CircularProgressIndicator(
                         value: 1.0,
-                        // *** SỬA ĐỔI: Vòng tròn mỏng hơn nữa ***
                         strokeWidth: 6,
                         backgroundColor: color.withOpacity(0.1),
                         valueColor: AlwaysStoppedAnimation<Color>(
@@ -259,41 +456,35 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
                         ),
                       ),
                     ),
-                    // Vòng tròn giá trị
                     SizedBox(
                       width: double.infinity,
                       height: double.infinity,
                       child: CircularProgressIndicator(
                         value: progress,
-                        // *** SỬA ĐỔI: Vòng tròn mỏng hơn nữa ***
                         strokeWidth: 6,
                         valueColor: AlwaysStoppedAnimation<Color>(color),
                         strokeCap: StrokeCap.round,
                       ),
                     ),
-                    // Icon và Giá trị ở giữa
                     Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        // *** SỬA ĐỔI: Icon nhỏ hơn nữa ***
                         Icon(icon, color: color, size: 22),
                         const SizedBox(height: 2),
                         Text(
                           value,
-                          // *** SỬA ĐỔI: Font chữ nhỏ hơn nữa ***
                           style:
                               Theme.of(context).textTheme.titleLarge?.copyWith(
                                     fontWeight: FontWeight.bold,
                                     color: color,
-                                    fontSize: 16, // Cố định cỡ chữ
+                                    fontSize: 16,
                                   ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        if (unit.isNotEmpty) // Chỉ hiển thị nếu có đơn vị
+                        if (unit.isNotEmpty)
                           Text(
                             unit,
-                            // *** SỬA ĐỔI: Font chữ nhỏ hơn nữa ***
                             style: TextStyle(
                               color: Colors.grey[600],
                               fontSize: 10,
@@ -304,13 +495,10 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
                   ],
                 ),
               ),
-              // Giảm khoảng cách giữa vòng tròn và tiêu đề
               const SizedBox(height: 6),
-              // --- Tiêu đề ---
               Text(
                 title,
                 style: const TextStyle(
-                  // *** SỬA ĐỔI: Font chữ nhỏ hơn nữa ***
                   fontSize: 12,
                   fontWeight: FontWeight.bold,
                 ),
@@ -325,22 +513,25 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
     );
   }
 
-  // --- PHẦN ĐIỀU KHIỂN (GIỮ NGUYÊN) ---
-
-  // *** GIỮ NGUYÊN: Widget điều khiển dạng danh sách ***
   Widget _buildControlSection() {
+    // Stream lắng nghe sensorData để đọc trạng thái thực tế
     return StreamBuilder(
-      stream: controlRef.onValue,
+      stream: sensorRef.orderByKey().limitToLast(1).onValue,
       builder: (context, AsyncSnapshot<DatabaseEvent> snapshot) {
-        if (!snapshot.hasData) {
+        if (!snapshot.hasData || snapshot.data?.snapshot.value == null) {
           return const Center(child: Text("Đang tải..."));
         }
-        Map<dynamic, dynamic> data =
+
+        Map<dynamic, dynamic> allData =
             snapshot.data!.snapshot.value as Map<dynamic, dynamic>;
+        var lastKey = allData.keys.first;
+        Map<dynamic, dynamic> data = allData[lastKey];
+
         bool fanState = data['fan'] ?? false;
         bool pumpState = data['pump'] ?? false;
         bool lightState = data['light'] ?? false;
         bool autoMode = data['autoMode'] ?? true;
+
         _currentAutoMode = autoMode;
 
         return Column(
@@ -350,36 +541,28 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
               subtitle: autoMode ? "ĐANG BẬT" : "THỦ CÔNG (Tự bật sau 30s)",
               icon: autoMode ? Icons.auto_awesome : Icons.touch_app,
               isActived: autoMode,
-              onPressed: () {
-                _handleAutoModeChange(!autoMode);
-              },
+              onPressed: () => _handleAutoModeChange(!autoMode),
             ),
             _buildControlTile(
               title: "Quạt",
               subtitle: fanState ? "ĐANG BẬT" : "ĐANG TẮT",
               icon: Icons.air_outlined,
               isActived: fanState,
-              onPressed: () {
-                _handleManualControl("fan", !fanState);
-              },
+              onPressed: () => _handleManualControl("fan", !fanState),
             ),
             _buildControlTile(
               title: "Bơm",
               subtitle: pumpState ? "ĐANG BẬT" : "ĐANG TẮT",
               icon: Icons.water_damage_outlined,
               isActived: pumpState,
-              onPressed: () {
-                _handleManualControl("pump", !pumpState);
-              },
+              onPressed: () => _handleManualControl("pump", !pumpState),
             ),
             _buildControlTile(
               title: "Đèn",
               subtitle: lightState ? "ĐANG BẬT" : "ĐANG TẮT",
               icon: Icons.lightbulb_outline,
               isActived: lightState,
-              onPressed: () {
-                _handleManualControl("light", !lightState);
-              },
+              onPressed: () => _handleManualControl("light", !lightState),
             ),
           ],
         );
@@ -387,7 +570,6 @@ class _IotHomeScreenState extends State<IotHomeScreen> {
     );
   }
 
-  // *** GIỮ NGUYÊN: Widget Điều khiển dạng ListTile có thể "Nhấn" ***
   Widget _buildControlTile({
     required String title,
     required String subtitle,
